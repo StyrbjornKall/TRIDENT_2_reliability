@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.12"]
+        python-version: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -31,9 +31,9 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Tag must match package version
         run: |
-          v=$(uv run python -c "import trident_2_reliability; print(trident_2_reliability.__version__)")
+          v=$(uv run --python 3.12 python -c "import trident_2_reliability; print(trident_2_reliability.__version__)")
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != package version v$v"; exit 1; }
-      - run: uv build
+      - run: uv build --python 3.12
       - name: Create release with wheel and sdist
         env:
           GH_TOKEN: ${{ github.token }}

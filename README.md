@@ -19,7 +19,7 @@ pip install "TRIDENT_2_reliability[rdkit] @ git+https://github.com/StyrbjornKall
 ```
 In a `requirements.txt` or `pyproject.toml` dependency list, use the same string:
 `TRIDENT_2_reliability @ git+https://github.com/StyrbjornKall/TRIDENT_2_reliability.git@v1.0.0`. Always pin a tag so that the code and
-the data artifacts you deploy belong together. Requires Python >= 3.10. For private repositories use an SSH URL
+the data artifacts you deploy belong together. Requires Python 3.11 to 3.13 (rdkit wheels). For private repositories use an SSH URL
 (`git+ssh://git@github.com/StyrbjornKall/TRIDENT_2_reliability.git@v1.0.0`) or a token. To install a release wheel instead (see below):
 `pip install trident_2_reliability-1.0.0-py3-none-any.whl`.
 
