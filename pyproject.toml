@@ -3,11 +3,15 @@ name = "TRIDENT_2_reliability"
 dynamic = ["version"]
 description = "Prediction reliability for TRIDENT-2 from distances to the training data in CLS-embedding space"
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.10,<3.14"
 dependencies = ["numpy>=1.26", "pandas>=2.0", "pyarrow>=14"]
 
 [project.optional-dependencies]
-rdkit = ["rdkit"]          # canonical_smiles(): the training canonicalisation
+rdkit = [                  # canonical_smiles(): the training canonicalisation
+    "rdkit==2022.03.5; python_version < '3.11'",   # the version with Python 3.10 wheels (built against NumPy 1)
+    "numpy<2; python_version < '3.11'",
+    "rdkit; python_version >= '3.11'",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
