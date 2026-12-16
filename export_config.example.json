@@ -1,0 +1,70 @@
+{
+ "_comment": "Template. Paths are relative to this file. cls_fold_template needs {fold}. If your files use other column names, map the package's standard names to them under columns.oof / columns.cls / index.columns (defaults: the TRIDENT-2 results files, with NCBI_rank_species as the species id).",
+ "out_dir": "data",
+ "scores_cache": "cache",
+ "score": {
+  "kind": "werr",
+  "k": 50,
+  "setting": "all",
+  "distance_floor": 0.003
+ },
+ "rule": {
+  "low_fold_change_error_threshold": 5,
+  "high_fold_change_error_threshold": 50,
+  "high_min_share": 0.8,
+  "low_max_share": 0.5,
+  "errors": "sample",
+  "min_fit": 1000
+ },
+ "columns": {
+  "oof": {},
+  "cls": {}
+ },
+ "regimes": {
+  "interpolation": {
+   "sweep": "<sweep id>",
+   "oof": "path/to/<sweep>_val_data_results.pkl",
+   "cls_fold_template": "path/to/<sweep>_fold_{fold}_CLS.pkl.zip",
+   "folds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ]
+  },
+  "unseen_chemical": {
+   "sweep": "<sweep id>",
+   "oof": "path/to/<sweep>_val_data_results.pkl",
+   "cls_fold_template": "path/to/<sweep>_fold_{fold}_CLS.pkl.zip",
+   "folds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ]
+  }
+ },
+ "index": {
+  "final_cls": "path/to/final_CLS.pkl.zip",
+  "reference_regime": "unseen_chemical",
+  "write_int8": true,
+  "provenance": "inputs/training_provenance.parquet"
+ },
+ "model": {
+  "run": "cn510alz",
+  "checkpoint": "epoch_70",
+  "note": "the served checkpoint; a final-epoch (99) checkpoint also exists upstream and is NOT what this index describes"
+ }
+}

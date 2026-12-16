@@ -1,0 +1,71 @@
+{
+ "_comment": "Config for this repo's TRIDENT-2 results. Paths are relative to this file. The CLS files name their species-id column differently from the results files; columns.cls maps it to the package's standard name.",
+ "out_dir": "data",
+ "scores_cache": ".cache",
+ "score": {
+  "kind": "werr",
+  "k": 50,
+  "setting": "all",
+  "distance_floor": 0.003
+ },
+ "rule": {
+  "low_fold_change_error_threshold": 5,
+  "high_fold_change_error_threshold": 50,
+  "high_min_share": 0.8,
+  "low_max_share": 0.5,
+  "errors": "sample",
+  "min_fit": 1000
+ },
+ "columns": {
+  "cls": {
+   "taxid": "NCBI_last_known_rank"
+  }
+ },
+ "regimes": {
+  "interpolation": {
+   "sweep": "5t6p16fo",
+   "oof": "inputs/cross_val_results_and_models/5t6p16fo/5t6p16fo_val_data_epoch_70_results_no_CLS.pkl",
+   "cls_fold_template": "inputs/cross_val_results_and_models/5t6p16fo/5t6p16fo_fold_{fold}_epoch_70_trainval_CLS_embeddings.pkl.zip",
+   "folds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ]
+  },
+  "unseen_chemical": {
+   "sweep": "xducz3jh",
+   "oof": "inputs/cross_val_results_and_models/xducz3jh/xducz3jh_val_data_epoch_70_results_no_CLS.pkl",
+   "cls_fold_template": "inputs/cross_val_results_and_models/xducz3jh/xducz3jh_fold_{fold}_epoch_70_trainval_CLS_embeddings.pkl.zip",
+   "folds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ]
+  }
+ },
+ "index": {
+  "final_cls": "inputs/cross_val_results_and_models/final_model_cn510alz/results/cn510alz_final_model_epoch_70_all_CLS_embeddings.pkl.zip",
+  "reference_regime": "unseen_chemical",
+  "write_int8": true,
+  "provenance": "inputs/training_provenance.parquet"
+ },
+ "model": {
+  "run": "cn510alz",
+  "checkpoint": "epoch_70",
+  "note": "the served checkpoint; a final-epoch (99) checkpoint also exists upstream and is NOT what this index describes"
+ }
+}

@@ -1,0 +1,14 @@
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+# data artifacts are release assets, not source
+data/*.npy
+data/*.npz
+data/*.parquet
+data/*.csv
+data/*.json
+inputs/
+.cache/
+.cache/

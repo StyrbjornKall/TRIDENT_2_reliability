@@ -1,0 +1,23 @@
+[project]
+name = "TRIDENT_2_reliability"
+dynamic = ["version"]
+description = "Prediction reliability for TRIDENT-2 from distances to the training data in CLS-embedding space"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "pandas>=2.0", "pyarrow>=14"]
+
+[project.optional-dependencies]
+rdkit = ["rdkit"]          # canonical_smiles(): the training canonicalisation
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "trident_2_reliability.__version__"}
