@@ -19,4 +19,4 @@ from .reliability import ReliabilityTables, heldout_report
 from .service import ReliabilityService
 from .validation import build_validation_samples, score_fold
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
