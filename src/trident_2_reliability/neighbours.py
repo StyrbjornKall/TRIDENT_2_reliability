@@ -98,6 +98,33 @@ def find_neighbours(
     return out_idx, out_sim
 
 
+def topk_cosine(query_emb, pool_emb, pool_rows, k: int, *, exclude=None):
+    """Top-k cosine neighbours of a block of queries in an already-prepared pool (no copying of the pool).
+
+    query_emb (b, d) and pool_emb (m, d): L2-normalised float32. pool_rows (m,): the index row of each pool row (what is returned as ``idx``).
+    exclude: optional int (b,): an index row to leave out per query (-1 = none). Returns ``(idx, sim)`` as (b, k), closest first,
+    padded with -1 / NaN when the pool has fewer than k eligible rows. Same result as ``find_neighbours(top_k=k)`` on this pool.
+    """
+    S = query_emb @ pool_emb.T
+    m = S.shape[1]
+    if exclude is not None and (exclude >= 0).any():
+        S[pool_rows[None, :] == np.asarray(exclude)[:, None]] = -np.inf
+    k_eff = min(k, m)
+    if k_eff == m:
+        order = np.argsort(-S, axis=1)
+    else:
+        part = np.argpartition(-S, k_eff - 1, axis=1)[:, :k_eff]
+        order = np.take_along_axis(part, np.argsort(-np.take_along_axis(S, part, 1), axis=1), 1)
+    vals = np.take_along_axis(S, order, 1)
+    ok = np.isfinite(vals)                       # drops the excluded self-match (-inf sorts last)
+    idx = np.where(ok, pool_rows[order], -1).astype(np.int64)
+    sim = np.where(ok, vals, np.nan).astype(np.float32)
+    if k_eff < k:
+        idx = np.pad(idx, ((0, 0), (0, k - k_eff)), constant_values=-1)
+        sim = np.pad(sim, ((0, 0), (0, k - k_eff)), constant_values=np.nan)
+    return idx, sim
+
+
 def mean_first_k(values: np.ndarray, k: int) -> np.ndarray:
     """Row-wise mean of the first k columns, ignoring NaN padding. NaN when a row has no value."""
     v = values[:, :k]

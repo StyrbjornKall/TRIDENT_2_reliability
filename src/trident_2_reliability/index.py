@@ -20,7 +20,7 @@ import pandas as pd
 
 from .config import ENDPOINTS, REGIMES, ScoreConfig
 from .data_io import l2_normalise
-from .neighbours import find_neighbours, neighbour_score
+from .neighbours import find_neighbours, neighbour_score, topk_cosine
 
 KEYS_FILE = "reliability_index_keys.parquet"
 FP16_FILE = "reliability_index_L6_fp16.npy"
@@ -52,6 +52,7 @@ class ReliabilityIndex:
         self._smiles = set(self.keys[SMILES_COL])
         self._taxid_group = None if self._group is None else dict(zip(self.keys[TAXID_COL].astype(str), self._group))
         self._pos = None
+        self._pools: dict = {}
 
     @classmethod
     def load(cls, data_dir, prefer: str = "fp16") -> "ReliabilityIndex":
@@ -127,12 +128,70 @@ class ReliabilityIndex:
             pool_mask=np.isfinite(err), top_k=top_k, exclude_pool_idx=None if exclude is None else np.array([exclude]))
         return idx[0], sim[0], err
 
+    def pool(self, regime: str, endpoint: str):
+        """(rows, matrix, err) of the rows that have an OOF error for ``endpoint`` in ``regime``; the contiguous matrix copy is made once and
+        cached (about 0.5 GB for the biggest endpoint), which is what makes repeated scoring fast."""
+        key = (regime, endpoint)
+        if key not in self._pools:
+            err = self.error_column(regime, endpoint)
+            rows = np.flatnonzero(np.isfinite(err))
+            self._pools[key] = (rows, np.ascontiguousarray(self.emb[rows]), err)
+        return self._pools[key]
+
+    def warm(self, regimes=None, endpoints=ENDPOINTS) -> None:
+        """Build the cached pools up front (about 8 s and 0.8 GB per regime for the four endpoints) so that the first query is not slow."""
+        for r in (regimes or self.regimes):
+            for ep in endpoints:
+                if f"err_{r}_{ep}" in self.keys:
+                    self.pool(r, ep)
+
+    def score_batch(self, query_emb, endpoint: str, regimes, cfg: ScoreConfig, *, effects=None, groups=None, exclude=None,
+                    block: int = 16) -> tuple[np.ndarray, np.ndarray]:
+        """Difficulty scores of many queries for one endpoint -> (scores (n,), n_neighbours (n,)).
+
+        query_emb (n, d) L2-normalised; regimes: one regime per query; effects / groups: per-query labels (only used when ``cfg`` matches on them);
+        exclude: optional per-query index row to leave out (-1 = none). Queries are searched in blocks of ``block`` against the cached pool:
+        small blocks stay in CPU cache, much bigger ones get slower again (measured: 16 is about 4x faster per query than 256).
+        """
+        Q = np.ascontiguousarray(query_emb, np.float32)
+        n = len(Q)
+        regimes = np.asarray(regimes)
+        eff = [None] * n if effects is None or not cfg.matching_effect else [str(e) for e in effects]
+        grp = [None] * n if groups is None or not cfg.matching_species_group else list(groups)
+        if cfg.matching_species_group and (groups is None or any(g is None for g in grp)):
+            raise ValueError("matching on the species group needs a group for every query")
+        if cfg.matching_effect and effects is None:
+            raise ValueError("matching on the effect needs an effect for every query")
+        excl = None if exclude is None else np.array([-1 if x is None else x for x in exclude], np.int64)
+        scores, n_nb = np.full(n, np.nan), np.zeros(n, np.int64)
+        sigs: dict = {}
+        for i in range(n):
+            sigs.setdefault((regimes[i], eff[i], grp[i]), []).append(i)
+        for (reg, e, g), ids in sigs.items():
+            rows, P, err = self.pool(reg, endpoint)
+            if e is not None or g is not None:                       # restricted pool: one copy per signature, shared by its queries
+                m = np.ones(len(rows), bool)
+                if e is not None:
+                    m &= self._effect[rows] == e
+                if g is not None:
+                    m &= self._group[rows] == g
+                rows, P = rows[m], P[m]
+            if len(rows) == 0:
+                continue
+            ids = np.asarray(ids)
+            for s0 in range(0, len(ids), block):
+                b = ids[s0:s0 + block]
+                idx, sim = topk_cosine(Q[b], P, rows, cfg.k, exclude=None if excl is None else excl[b])
+                scores[b] = neighbour_score(idx, sim, err, kind=cfg.kind, k=cfg.k, distance_floor=cfg.distance_floor)
+                n_nb[b] = (idx >= 0).sum(1)
+        return scores, n_nb
+
     def score(self, query_emb, endpoint: str, regime: str, cfg: ScoreConfig, *, effect=None, group=None, exclude: int | None = None) -> dict:
         """Difficulty score of one query for one endpoint. ``score`` is NaN when no neighbour has a measurement of the endpoint;
         ``n_neighbours`` is how many neighbours the score used (at most ``cfg.k``)."""
-        idx, sim, err = self.neighbours(query_emb, endpoint, regime, cfg, effect=effect, group=group, top_k=cfg.k, exclude=exclude)
-        s = float(neighbour_score(idx[None], sim[None], err, kind=cfg.kind, k=cfg.k, distance_floor=cfg.distance_floor)[0])
-        return dict(score=s, n_neighbours=int((idx >= 0).sum()))
+        s, n = self.score_batch(np.asarray(query_emb, np.float32)[None], endpoint, [regime], cfg, effects=None if effect is None else [effect],
+                                groups=None if group is None else [group], exclude=None if exclude is None else [exclude])
+        return dict(score=float(s[0]), n_neighbours=int(n[0]))
 
     def neighbour_table(self, query_emb, endpoint: str, regime: str, cfg: ScoreConfig, *, effect=None, group=None, top: int = 10,
                         exclude: int | None = None) -> pd.DataFrame:

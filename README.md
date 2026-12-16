@@ -126,7 +126,7 @@ src/trident_2_reliability/
   validation.py  scores every OOF measurement with the fold models' own embedding spaces
   index.py       ReliabilityIndex: the final-model search index (load, neighbours, score)
   card.py        build_card_payload (-> plain dict) and render_card_html (payload -> HTML string)
-  service.py     ReliabilityService.assess(): index + lookup + card, the one call the website needs
+  service.py     ReliabilityService.assess() / assess_batch(): index + lookup + card, the one call the website needs
   export.py      build-time: lookup tables + index files + manifest
   synthetic.py   synthetic TRIDENT-2-shaped dataset for demos and tests
 scripts/export_reliability_index.py   CLI for export.py
@@ -175,7 +175,10 @@ There are two, one per phase:
 `reliability_index_keys.parquet` and one of `reliability_index_L6_fp16.npy` / `..._int8.npz`) to the host; `pip install` the
 folder or put `src` on `PYTHONPATH`. No GPU or torch is needed and the package never calls the model.
 `ReliabilityService.load` reads the index into memory once (about 217k x 768 float32 after loading; the int8 file is smaller on disk), so create the
-service once at start-up and reuse it. `assess` is read-only on the service, so one instance can serve concurrent requests.
+service once at start-up and reuse it. `load` also builds the per-endpoint search pools (`warm=True`, the default): about 8 s and
+0.8 GB extra memory per regime, so about 2.3 GB in total with the index (0.7 GB), which is what makes queries fast (without it every query would copy a ~0.5 GB
+matrix). Use `load(warm=False)` to skip that; the pools are then built lazily on first use. After warm-up `assess` only reads the service, so one
+instance can serve concurrent requests.
 
 **What the caller must supply** (the package does not compute these):
 1. `cls_vector`: the layer-6 CLS embedding of the query from the **same final Trident-2 model that the index was built from**,
@@ -213,7 +216,25 @@ import streamlit as st
 st.markdown(html, unsafe_allow_html=True)                # or st.html(html)
 ```
 The HTML is inline-styled only (no `<style>`, classes, newlines or indentation), so Streamlit's markdown does not
-break it. `render_card_html` and `build_card_payload` need no numpy and can be used alone. A query takes a few seconds on CPU with all four endpoints (one cosine search over the whole index per endpoint).
+break it. `render_card_html` and `build_card_payload` need no numpy and can be used alone. A query takes about 10 ms on CPU with all four endpoints once the service is warm (measured on the real index, 8 BLAS threads, shared machine;
+one cosine search per endpoint against the cached pools).
+
+### Many predictions at once
+
+```python
+payloads = svc.assess_batch(
+    cls_matrix,                          # (n, 768): one layer-6 CLS vector per prediction
+    smiles=list_of_canonical_smiles,     # one value per query, or a single value for all
+    effect=list_of_effects,              # same for taxid, species_group, regime, title, subtitle, exclude
+    taxid=list_of_taxids,
+)                                        # -> list of n payloads, the same dicts `assess` returns
+```
+`assess_batch` gives the same answers as a loop of `assess` calls (equal to float32 rounding) and handles queries of both regimes in one call.
+Measured on the real index: about 11 ms per prediction (1000 predictions in 11 s, so 10,000 in about 2 minutes), against about 8 s per
+prediction before the pools were cached. Queries are searched in blocks of `block=16` against the cached pools; the default was the fastest
+tried, and much larger blocks (256) were about 4x slower per query because the similarity matrices no longer fit in CPU cache.
+For several processes, give each one its own service (each holds its own copy of the pools) or use threads; set `OMP_NUM_THREADS` to the
+cores you want the matrix products to use.
 
 Card payload: `schema="reliability_card/1"`, `title`, `subtitle`, `definitions`, and one entry per endpoint with
 `reliability` (High/Moderate/Low/No estimate), `statement`, `score`, `decile`, `deciles` (the full table),
