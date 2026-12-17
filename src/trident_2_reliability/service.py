@@ -107,14 +107,14 @@ class ReliabilityService:
         for i in range(n):
             entries = []
             for ep in endpoints:
-                exact, reported = self.index.exact_match(rows[i], ep, regime[i]), self.index.reported(rows[i], ep)
+                exact, reported, fit = self.index.exact_match(rows[i], ep, regime[i]), self.index.reported(rows[i], ep), self.index.training_fit(rows[i], ep)
                 ok, sc = scored[ep]
                 if not ok[i]:
-                    entries.append(endpoint_entry(ep, rule=rule.to_dict(), exact_match=exact, reported=reported, reason="no_table"))
+                    entries.append(endpoint_entry(ep, rule=rule.to_dict(), exact_match=exact, reported=reported, reason="no_table", training_fit=fit))
                     continue
                 s = sc[i]
                 entries.append(endpoint_entry(ep, rule=rule.to_dict(), score=s, lookup=None if np.isnan(s) else self.tables.lookup(regime[i], ep, s),
-                                              exact_match=exact, reported=reported))
+                                              exact_match=exact, reported=reported, training_fit=fit))
             sub = subtitle[i] if subtitle[i] is not None else f"{effect[i]} · {_REGIME_NOTE[regime[i]]}"
             out.append(build_card_payload(title=title[i] or smiles[i][:60], subtitle=sub, regime=regime[i], endpoints=entries,
                                           rule=rule.to_dict(), score_cfg=cfg.to_dict()))

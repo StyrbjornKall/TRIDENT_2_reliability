@@ -97,6 +97,28 @@ class Pipeline(unittest.TestCase):
         p = self.svc.assess(ix.emb[i], smiles=k.SMILES_Canonical_RDKit, effect=k.effect, taxid=k.NCBI_rank_species, endpoints=["EC50"])
         self.assertIn("reported: ", render_card_html(p))
 
+    def test_training_fit_and_experimental_data_flag(self):
+        ix = self.svc.index
+        self.assertTrue({f"train_err_{e}" for e in ("EC50", "EC10", "NOEC", "LOEC")} <= set(ix.keys.columns))
+        for e in ("EC50", "NOEC"):
+            has = ix.keys[f"n_{e}"] > 0
+            self.assertTrue((ix.keys[f"train_err_{e}"].notna() == has).all())
+        i = int(np.flatnonzero(ix.keys.n_EC50 > 0)[0]); k = ix.keys.iloc[i]
+        f = ix.training_fit(i, "EC50")
+        self.assertAlmostEqual(f["error_log10"], float(k.train_err_EC50), places=5); self.assertEqual(f["n_measurements"], int(k.n_EC50))
+        self.assertLess(f["error_log10"], float(k.err_unseen_chemical_EC50) + 1e-6)          # synthetic final fit is tighter than the held-out error
+        self.assertIsNone(ix.training_fit(None, "EC50")); self.assertIsNone(ix.training_fit(i, "NOT_AN_ENDPOINT"))
+        p = self.svc.assess(ix.emb[i], smiles=k.SMILES_Canonical_RDKit, effect=k.effect, taxid=k.NCBI_rank_species)
+        en = {e["endpoint"]: e for e in p["endpoints"]}
+        self.assertTrue(en["EC50"]["experimental_data"]); self.assertAlmostEqual(en["EC50"]["exact_match"]["train_error_log10"], f["error_log10"], places=5)
+        for ep, e in en.items():
+            self.assertEqual(e["experimental_data"], bool(k[f"n_{ep}"] > 0), ep)
+        self.assertIn("Experimental data available", render_card_html(p))
+        q = np.random.default_rng(5).normal(size=ix.emb.shape[1])
+        p2 = self.svc.assess(q, smiles="NOT_IN_INDEX", effect=k.effect, taxid=k.NCBI_rank_species)
+        self.assertFalse(any(e["experimental_data"] or e["check_source"] for e in p2["endpoints"]))
+        self.assertNotIn("Experimental data available", render_card_html(p2))
+
     def test_new_chemical_has_no_exact_match(self):
         k = self.svc.index.keys.iloc[10]
         q = np.random.default_rng(2).normal(size=self.svc.index.emb.shape[1])

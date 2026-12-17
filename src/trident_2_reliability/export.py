@@ -97,6 +97,13 @@ def _oof_table(d: pd.DataFrame, tag: str, endpoints=ENDPOINTS) -> pd.DataFrame:
     return err.add_prefix(f"err_{tag}_").join(cnt.add_prefix(f"n_{tag}_"))
 
 
+def _train_err_table(d: pd.DataFrame, endpoints=ENDPOINTS) -> pd.DataFrame:
+    """Per index key x endpoint: median absolute error (log10) of the FINAL model on its own training measurements, ``train_err_<endpoint>``.
+    Same aggregation as the OOF errors, but regime-independent. All sources are included (also those whose values are not displayed)."""
+    g = d.groupby(IX_KEY + ["endpoint"])["error"].median().unstack("endpoint").reindex(columns=list(endpoints))
+    return g.add_prefix("train_err_").astype("float32")
+
+
 def _experimental_table(ref: pd.DataFrame, provenance, db_cols: dict, proprietary: set, endpoints=ENDPOINTS) -> pd.DataFrame:
     """Per key: experimental median per endpoint (displayable sources only) + number of experiments per source.
 
@@ -185,6 +192,23 @@ def build_index(cfg: dict, base: Path, *, log=print):
         keys[f"n_{e}"] = base_n.astype(int)
     keys = keys.drop(columns=[f"n_{r}_{e}" for r in regs for e in ENDPOINTS])
 
+    if ic.get("final_results"):
+        fin = _read_results(_p(base, ic["final_results"]), colmap, need, optional=["uid"]).dropna(subset=["taxid"])
+        fin["effect"] = strip_token_suffix_prefix(fin["effect"])
+        fin["taxid"] = fin["taxid"].astype(str)
+        fin = fin[~fin["taxid"].str.contains("_")]
+        fin["endpoint"] = fin["endpoint"].astype(str)
+        fin = fin.rename(columns={"canonical_smiles": IX_KEY[0], "taxid": IX_KEY[2]})
+        assert len(fin) == len(ref), "the final-model results file has a different number of rows than the OOF results"
+        if "uid" in fin and "uid" in ref:
+            assert set(fin["uid"].astype(str)) == set(ref["uid"].astype(str)), "final-model results and OOF results hold different measurements"
+        keys = keys.merge(_train_err_table(fin), left_on=IX_KEY, right_index=True, how="left")
+        for e in ENDPOINTS:
+            assert (keys[f"train_err_{e}"].notna() == (keys[f"n_{e}"] > 0)).all(), f"train_err_{e} is not present exactly where the group has {e} measurements"
+        log("final-model training error attached:", {e: f"{keys[f'train_err_{e}'].notna().sum():,}" for e in ENDPOINTS})
+    else:
+        log("no final_results configured: the index carries no training errors")
+
     prov = ic.get("provenance")
     if prov:
         if not {"row_id", "uid", "conc", "conc_unit"} <= set(ref.columns):
@@ -235,13 +259,14 @@ def manifest(cfg: dict, tables: ReliabilityTables | None, held: pd.DataFrame | N
              "err": f"5. score = mean OOF error of the {score.k} neighbours",
              "sim": f"5. score = negative mean cosine of the {score.k} neighbours"}[score.kind],
             "6. find the score's decile in the lookup table of that regime x endpoint",
-            f"7. prediction reliability = High if >= {rule.high_min_share:.0%} of that decile's validation predictions were within {rule.low_fold_change_error_threshold:g}x, "
-            f"Low if < {rule.low_max_share:.0%}, else Moderate (first-crossing guard: never better than the previous decile)",
+            f"7. prediction reliability = Higher if >= {rule.high_min_share:.0%} of that decile's validation predictions were within {rule.low_fold_change_error_threshold:g}x, "
+            f"Lower if < {rule.low_max_share:.0%}, else Moderate (first-crossing guard: never better than the previous decile)",
             "8. show the decile's own shares, medians and IQR (reliability_lookup.json), not a single number",
         ],
         "caveats": [
             "the statements are descriptive: they report how earlier cross-validated predictions with a similar score behaved, not a calibrated probability for this query",
             "validation rows are correlated (same chemical, species, chemical cluster), so the effective sample size is far below the row count; class boundaries are estimates",
+            "train_err_<endpoint> is the final model's own error on the training measurements of the group (median, all sources incl. RTECS); it describes fit, not predictive performance",
             "a pool key's OOF error comes from a model that was trained on the query's own fold; at serving time the query was never in training (probably a modest effect, not quantified)",
             "fold models were trained on 90% of the data, the served model on 100%: the lookup describes the fold models",
             "errors are absolute errors in log10 units; 10**x converts to the fold change used in the paper",

@@ -97,6 +97,9 @@ def make_synthetic_dataset(out_dir, *, n_chem: int = 600, n_species: int = 30, n
             tab["CLS_embeddings"] = list(noisy.astype(np.float16))
             tab.to_pickle(out / "sweeps" / f"{sweep}_fold_{k}_cls.pkl", compression="zip")
         cfg_regimes[regime] = dict(sweep=sweep, oof=f"sweeps/{sweep}_results.pkl", cls_fold_template=f"sweeps/{sweep}_fold_{{fold}}_cls.pkl", folds=list(range(1, n_folds + 1)))
+    fin = d.copy()                                                                          # the final model has seen every measurement: it fits them much better
+    fin["absolute_error"] = (fin["absolute_error"] * 0.3).astype(np.float32)
+    fin.to_pickle(out / "final_results.pkl", compression="zip")
     final = pd.DataFrame(dict(fold_id=0, set="all", SMILES=keys.smiles, effect=keys.effect, NCBI_rank_species=keys.taxid))
     final["CLS_embeddings"] = list(emb.astype(np.float16))
     final = pd.concat([final, final.head(5).assign(NCBI_rank_species="9999999")], ignore_index=True)        # a taxon that is not a species in the results: dropped
@@ -106,7 +109,7 @@ def make_synthetic_dataset(out_dir, *, n_chem: int = 600, n_species: int = 30, n
     pd.DataFrame(dict(row=rows.internal_id.to_numpy(), SK_unique_id=rows.internal_id.astype(str).to_numpy(), database=dbs)).to_parquet(out / "provenance.parquet", index=False)
 
     cfg = dict(out_dir="data", score=dict(kind="werr", k=20, setting="all", distance_floor=0.005), rule=dict(low_fold_change_error_threshold=5, high_fold_change_error_threshold=50, high_min_share=0.8, low_max_share=0.5, min_fit=300),
-               regimes=cfg_regimes, index=dict(final_cls="final_cls.pkl", provenance="provenance.parquet", reference_regime="unseen_chemical", write_int8=True),
+               regimes=cfg_regimes, index=dict(final_cls="final_cls.pkl", final_results="final_results.pkl", provenance="provenance.parquet", reference_regime="unseen_chemical", write_int8=True),
                model=dict(run="synthetic", note="synthetic data, not a real model"))
     p = out / "export_config.json"
     p.write_text(json.dumps(cfg, indent=1))

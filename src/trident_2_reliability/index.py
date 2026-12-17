@@ -3,7 +3,8 @@
 Files (written by ``scripts/export_reliability_index.py``; the website loads them with ``ReliabilityIndex.load``):
   reliability_index_keys.parquet   one row per training group (canonical SMILES x effect x species taxid): ``species_group``,
                                    the taxonomic lineage, ``err_<regime>_<endpoint>`` (median OOF |log10 error| of the group,
-                                   NaN = no measurement of that endpoint), ``n_<endpoint>`` training measurements and, when a
+                                   NaN = no measurement of that endpoint), ``n_<endpoint>`` training measurements, ``train_err_<endpoint>`` (median |log10 error| of the final model on the group's own
+                                   training measurements) and, when a
                                    provenance table was supplied, ``experimental_median_<endpoint>`` / ``experimental_unit_<endpoint>``
                                    (non-proprietary sources only) and ``n_exp_<source>``.
   reliability_index_L6_fp16.npy    (n, 768) float16 L2-normalised final-model layer-6 CLS, row-aligned to the keys.
@@ -102,6 +103,18 @@ class ReliabilityIndex:
         ok = med is not None and np.isfinite(med)
         return dict(value_log10=float(med) if ok else None, unit=str(r.get(f"experimental_unit_{endpoint}")) if ok else None,
                     n_measurements=int(r[f"n_{endpoint}"]))
+
+    def training_fit(self, row: int | None, endpoint: str) -> dict | None:
+        """How well the FINAL model reproduces this group's own training measurements: dict(error_log10, n_measurements), or None if the exact
+        group (SMILES x effect x species) is not in the training data for ``endpoint`` (or the index has no training errors). Median over the
+        group's measurements, all sources. Independent of the regime."""
+        col, ncol = f"train_err_{endpoint}", f"n_{endpoint}"
+        if row is None or col not in self.keys or ncol not in self.keys:
+            return None
+        e, n = self.keys[col].iloc[row], int(self.keys[ncol].iloc[row])
+        if n <= 0 or not np.isfinite(e):
+            return None
+        return dict(error_log10=float(e), n_measurements=n)
 
     def exact_match(self, row: int | None, endpoint: str, regime: str) -> dict | None:
         """The out-of-fold error of the query's own group, if that exact group (SMILES x effect x species) is in the index and has

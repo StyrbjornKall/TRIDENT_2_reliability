@@ -14,7 +14,7 @@ ENDPOINTS = ("EC50", "EC10", "NOEC", "LOEC")
 #: ``interpolation``: the query chemical is already in the training data. ``unseen_chemical``: it is not (the conservative default).
 REGIMES = ("interpolation", "unseen_chemical")
 
-HIGH, MODERATE, LOW, NO_ESTIMATE = "High", "Moderate", "Low", "No estimate"
+HIGH, MODERATE, LOW, NO_ESTIMATE = "Higher", "Moderate", "Lower", "No estimate"
 LEVELS = (HIGH, MODERATE, LOW)  # best -> worst. These are the only values a prediction reliability can take (plus NO_ESTIMATE).
 
 #: neighbour-pool restriction name -> (matching_effect, matching_species_group)
@@ -71,8 +71,8 @@ class RuleConfig:
     """The reliability rule applied to the validation errors in each score decile.
 
     low_fold_change_error_threshold / high_fold_change_error_threshold: the two error tiers as fold changes (default 5x and 50x). Tunable freely.
-    high_min_share: a decile is High if at least this share of its predictions are within ``low_fold_change_error_threshold``.
-    low_max_share:  a decile is Low if less than this share is within ``low_fold_change_error_threshold`` (Moderate in between).
+    high_min_share: a decile is Higher if at least this share of its predictions are within ``low_fold_change_error_threshold``.
+    low_max_share:  a decile is Lower if less than this share is within ``low_fold_change_error_threshold`` (Moderate in between).
     errors:  ``sample`` counts every out-of-fold measurement; ``key`` uses one median error per (chemical, effect, species).
     min_fit: skip regime x endpoint cells with fewer validation rows.
     """

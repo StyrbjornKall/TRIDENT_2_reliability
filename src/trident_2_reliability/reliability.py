@@ -5,8 +5,8 @@ For every decile we count the share of predictions within the first error tier (
 between the tiers, and beyond the second tier (``high_fold_change_error_threshold``, default 50x), and store the median / IQR / mean error.
 
 The **prediction reliability** of a decile is defined on the first tier only:
-  High      at least ``high_min_share`` (default 80%) of its predictions are within ``low_fold_change_error_threshold``
-  Low       less than ``low_max_share`` (default 50%) are
+  Higher    at least ``high_min_share`` (default 80%) of its predictions are within ``low_fold_change_error_threshold``
+  Lower     less than ``low_max_share`` (default 50%) are
   Moderate  in between
 First-crossing guard: scanning from decile 1 outwards, a decile never gets a better reliability than the one before it.
 Noise can make a decile look slightly better than its predecessor (seen in EC10); the guard holds it at the worse level.
@@ -64,7 +64,7 @@ def assign_reliability(rows: list[dict], rule: RuleConfig, high_min_share: float
     lo = rule.low_max_share if low_max_share is None else low_max_share
     raw, final, worst = [], [], 0
     for r in rows:
-        k = 0 if r["within"] >= hi else (1 if r["within"] >= lo else 2)      # 0 = High, 1 = Moderate, 2 = Low (an empty decile counts as Low)
+        k = 0 if r["within"] >= hi else (1 if r["within"] >= lo else 2)      # 0 = Higher, 1 = Moderate, 2 = Lower (an empty decile counts as Lower)
         worst = max(worst, k)
         raw.append(LEVELS[k])
         final.append(LEVELS[worst])
@@ -143,6 +143,9 @@ class ReliabilityTables:
         if d.get("schema_version") != SCHEMA_VERSION:
             raise ValueError(f"unsupported lookup schema_version {d.get('schema_version')!r} (this code reads {SCHEMA_VERSION})")
         tables = {tuple(k.split("|", 1)): _restore_nan(v) for k, v in d["tables"].items()}
+        legacy = {"High", "Low"}
+        if any(r.get("reliability") in legacy for t in tables.values() for r in t["deciles"]):
+            raise ValueError("this lookup uses the old level names High/Low (now Higher/Lower): rebuild it with scripts/export_reliability_index.py")
         return cls(tables, RuleConfig.from_dict(d["rule"]), ScoreConfig.from_dict(d["score"]), d.get("meta"))
 
     def save(self, path) -> None:
@@ -196,7 +199,7 @@ def heldout_report(samples: pd.DataFrame, rule: RuleConfig, score: ScoreConfig |
 
     Returns (table, fold_check): ``table`` has per regime x endpoint x reliability the share of held-out queries, n, MAE, median and the
     observed shares within / between / beyond the tiers; ``folds_ok`` says in how many held-out folds the level keeps its promise
-    (High: >= high_min_share within the first tier, Low: < low_max_share, Moderate: in between).
+    (Higher: >= high_min_share within the first tier, Lower: < low_max_share, Moderate: in between).
     """
     d = _select_errors(samples, rule).dropna(subset=["score"])
     parts = []

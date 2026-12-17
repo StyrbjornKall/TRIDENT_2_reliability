@@ -58,6 +58,7 @@
  },
  "index": {
   "final_cls": "path/to/final_CLS.pkl.zip",
+  "final_results": "path/to/final_model_results_no_CLS.pkl.zip",
   "reference_regime": "unseen_chemical",
   "write_int8": true,
   "provenance": "inputs/training_provenance.parquet"

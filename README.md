@@ -6,7 +6,7 @@ The repo contains everything needed to:
 
 1. build the lookup tables and search index from CLS embeddings + out-of-fold (OOF) errors,
 2. create score decile tables that may be used to inform users about potential errors associated with predictions
-3. serve a **Prediction reliability** html card (High / Moderate / Low / No estimate) for predictions.
+3. serve a **Prediction reliability** html card (Higher / Moderate / Lower / No estimate) for predictions.
 
 ## Install
 
@@ -110,7 +110,7 @@ instance can serve concurrent requests.
    canonical form, so a non-canonical string is treated as a new chemical.
 3. `effect` (e.g. `"MOR"`) and `taxid` (NCBI species id, string or int-like).
 
-What comes back is a plain dict (`payload`): one entry per endpoint with High / Moderate / Low / No estimate. Use it as is, or
+What comes back is a plain dict (`payload`): one entry per endpoint with Higher / Moderate / Lower / No estimate. Use it as is, or
 pass it to `render_card_html` for an HTML block. Serialising it (e.g. `json.dumps`) is up to the host application; the
 payload can contain NaN in sparse decile statistics, which strict JSON encoders reject, so convert those if your API requires it.
 
@@ -161,9 +161,9 @@ For several processes, give each one its own service (each holds its own copy of
 cores you want the matrix products to use.
 
 Card payload: `schema="reliability_card/1"`, `title`, `subtitle`, `definitions`, and one entry per endpoint with
-`reliability` (High/Moderate/Low/No estimate), `statement`, `score`, `decile`, `deciles` (the full table),
+`reliability` (Higher/Moderate/Lower/No estimate), `statement`, `score`, `decile`, `deciles` (the full table),
 `reported` (median experimental value of this exact group from the training data, with unit and number of
-measurements; sources whose values must not be shown are left out), `exact_match` (`error_log10`, `n_measurements`: the held-out error of this exact group when it is in the training data, else null) and, for "No estimate", `reason` (`no_comparable_neighbours` | `no_table`).
+measurements; sources whose values must not be shown are left out), `exact_match` (`error_log10`: held-out error of this exact group, `train_error_log10`: the final model's own error on it, `n_measurements`; null when the group is not in the training data), `experimental_data` (bool: the exact group is in the training data for this endpoint; the card then shows a blue **Experimental data available** badge), `check_source` (bool: see below) and, for "No estimate", `reason` (`no_comparable_neighbours` | `no_table`).
 
 ### Algorithm (also in the manifest)
 
@@ -171,9 +171,9 @@ measurements; sources whose values must not be shown are left out), `exact_match
 2. Cosine search over index rows that have an OOF error for the endpoint; **score = mean OOF error of the 50
    nearest, weighted by 1/max(1−cos, 0.003)²** (higher = less reliable). If the query's own group is in the index it is one
    of the neighbours; the floor caps its weight so that it counts a lot but does not replace the average.
-3. Score → decile (equal-count, per regime × endpoint) → reliability: **High** if ≥ 80 % of that decile's validation
-   predictions were within 5×, **Low** if < 50 %, else **Moderate**; first-crossing guard keeps it monotone.
-4. The card shows the decile's own shares (within 5× / 5–50× / beyond 50×), median, IQR and mean.
+3. Score → decile (equal-count, per regime × endpoint) → reliability: **Higher** if ≥ 80 % of that decile's validation
+   predictions were within 5×, **Lower** if < 50 %, else **Moderate**; first-crossing guard keeps it monotone.
+4. The card shows the decile's own shares, unrounded (within 5× / 5–50× / beyond 50×), median, IQR and mean.
    Statements are descriptive ("similar earlier predictions were …"), not calibrated probabilities.
 
 Controls: `ScoreConfig(kind, k, setting, distance_floor=0.003)`, `RuleConfig(low_fold_change_error_threshold=5, high_fold_change_error_threshold=50, high_min_share=.8, low_max_share=.5, errors, min_fit)`.
@@ -184,8 +184,16 @@ If the queried (SMILES, effect, species) group is in the index, it is found as t
 the score with its weight capped by `distance_floor`. In validation a query's own group was never in the pool, so this case is
 not validated directly; validation of queries whose nearest neighbour is very close (cosine ≥ 0.995) shows the tables hold
 (slightly conservative), and a floor of 0.003 did not reduce how well the score ranks errors. The card also shows the group's
-own held-out error (`exact_match`). That error comes from a fold model that never saw the measurement, so it is probably
+own held-out error (`exact_match.error_log10`). That error comes from a fold model that never saw the measurement, so it is
 pessimistic for the served model, which was trained on it.
+
+For such a group the index also holds `train_err_<endpoint>`: the median absolute error (log10) of the **final** model on the group's
+own training measurements (all sources, including RTECS, whereas the displayed experimental median excludes RTECS). It is built from
+`index.final_results` in the export config. The card then shows the blue badge and how well the model reproduces the experimental
+data. The reliability scores and lookup tables are not changed by this. If the reliability is **Lower** while the final model's error
+is within the first tier (5x), `check_source` is true and the card adds a warning: the prediction agrees with the experimental data,
+but the reliability still says Lower, so the original source of that data may be worth checking (the model may have fit an
+incorrect value). Moderate and Higher never trigger it.
 
 ## Releasing a new version
 
@@ -256,7 +264,7 @@ src/trident_2_reliability/
   config.py      ScoreConfig, RuleConfig (all tunable knobs), constants
   data_io.py     load OOF error tables and CLS tables (column mapping, species filter, `canonical_smiles`)
   neighbours.py  cosine neighbour search + neighbour score        <- reused at website inference
-  reliability.py decile tables, High/Moderate/Low rule, lookup JSON (ReliabilityTables)
+  reliability.py decile tables, Higher/Moderate/Lower rule, lookup JSON (ReliabilityTables)
   validation.py  scores every OOF measurement with the fold models' own embedding spaces
   index.py       ReliabilityIndex: the final-model search index (load, neighbours, score)
   card.py        build_card_payload (-> plain dict) and render_card_html (payload -> HTML string)
@@ -280,6 +288,7 @@ foldid`, optional `internal_id, species_group_corrected`. `<>` wrappers are stri
 CLS_embeddings`. If your CLS files name the species column differently, map it with `columns.cls.taxid` in the config. Each fold's val queries are only compared with the same fold's train embeddings.
 **Final-model CLS** (`index.final_cls`): same without `set`/`fold_id`. Index results additionally need
 `SMILES_Canonical_RDKit` and the lineage columns `NCBI_rank_*` (optional, for group-based displays).
+**Final-model results** (`index.final_results`, optional): the results file of the final model on its own training data (same columns as the OOF files, `absolute_error` = training error). Without it the index has no `train_err_*` and no card shows the experimental-data badge.
 
 ## Caveats
 - No unseen-species regime exists locally; the website must not offer such queries a reliability.

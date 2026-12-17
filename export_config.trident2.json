@@ -59,6 +59,7 @@
  },
  "index": {
   "final_cls": "inputs/cross_val_results_and_models/final_model_cn510alz/results/cn510alz_final_model_epoch_70_all_CLS_embeddings.pkl.zip",
+  "final_results": "inputs/cross_val_results_and_models/final_model_cn510alz/results/cn510alz_final_model_epoch_70_results_no_CLS.pkl.zip",
   "reference_regime": "unseen_chemical",
   "write_int8": true,
   "provenance": "inputs/training_provenance.parquet"
