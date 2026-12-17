@@ -1,8 +1,12 @@
-# trident_2_reliability — "Prediction reliability" for Trident-2
+# trident_2_reliability
 
-Everything needed to (1) build the lookup tables and search index from CLS embeddings + out-of-fold (OOF) errors,
-and (2) serve a **Prediction reliability** card (High / Moderate / Low / No estimate) for one query.
-Self-contained, CPU only. Runtime deps: `numpy`, `pandas`, `pyarrow`; optional: `rdkit` (canonical SMILES).
+## A python package for assessing the reliability of predictions from the TRIDENT-2 chemical toxicity model
+
+The repo contains everything needed to:
+
+1. build the lookup tables and search index from CLS embeddings + out-of-fold (OOF) errors,
+2. create score decile tables that may be used to inform users about potential errors associated with predictions
+3. serve a **Prediction reliability** html card (High / Moderate / Low / No estimate) for predictions.
 
 ## Install
 
@@ -17,6 +21,7 @@ uv add "TRIDENT_2_reliability[rdkit] @ git+https://github.com/StyrbjornKall/TRID
 pip install "TRIDENT_2_reliability @ git+https://github.com/StyrbjornKall/TRIDENT_2_reliability.git@v1.0.0"
 pip install "TRIDENT_2_reliability[rdkit] @ git+https://github.com/StyrbjornKall/TRIDENT_2_reliability.git@v1.0.0"
 ```
+
 In a `requirements.txt` or `pyproject.toml` dependency list, use the same string:
 `TRIDENT_2_reliability @ git+https://github.com/StyrbjornKall/TRIDENT_2_reliability.git@v1.0.0`. Always pin a tag so that the code and
 the data artifacts you deploy belong together. Requires Python 3.10 to 3.13 (the range with rdkit wheels). The `[rdkit]` extra installs `rdkit==2022.03.5` on Python 3.10 (the version with 3.10 wheels) and the latest `rdkit` on 3.11 to 3.13; canonical SMILES can differ slightly between rdkit versions, so rebuild or compare if it matters. For private repositories use an SSH URL
@@ -47,11 +52,140 @@ svc = ReliabilityService.load()          # no folder: uses the cache, downloads 
   python -m trident_2_reliability fetch --force               # download again
   python -m trident_2_reliability path                        # print the cache folder
   ```
+
   The same from Python: `from trident_2_reliability import fetch_data; fetch_data(variant="fp16")` returns the folder.
 - **Offline / air-gapped**: download the release assets by hand into a folder and use `ReliabilityService.load("that/folder")`.
   With an explicit folder nothing is ever downloaded.
 - Downloads are written to a `.part` file and renamed when complete, so an interrupted download is never mistaken for a finished one.
   The first call needs internet access to github.com (the repository and its releases are public).
+
+## Quick start
+
+```bash
+export PYTHONPATH=src
+python -m trident_2_reliability.synthetic --out /tmp/rk_demo                    # synthetic data + config
+python scripts/export_reliability_index.py --config /tmp/rk_demo/export_config.json
+python -m unittest discover -s tests
+
+# real data (CPU is fine; the validation scoring of 2 sweeps x 10 folds is the slow part)
+python scripts/export_reliability_index.py --config export_config.trident2.json
+python scripts/export_reliability_index.py --config export_config.trident2.json --only lookup    # tables only
+python scripts/export_reliability_index.py --config export_config.trident2.json --only index     # index only
+```
+
+Options: `--debug` (fold 1 only), `--scores-cache DIR` (per-fold scores are cached, keyed by score config + input file stats,
+so changing only the *rule* — tiers or shares — reruns in seconds), `--no-int8`, `--out`.
+
+### Outputs (`data/`)
+
+| File | Content |
+|---|---|
+| `reliability_lookup.json` | decile tables per regime × endpoint (n, mean, median, p25, p75, shares within/mid/beyond, reliability). **Serving needs this.** |
+| `reliability_heldout.csv` | leave-one-fold-out check: does each reliability level hold on unseen folds? |
+| `reliability_index_keys.parquet`, `reliability_index_L6_fp16.npy` (`..._int8.npz`) | search index of the final model: one L2-normalised layer-6 CLS per (canonical SMILES, effect, species) + OOF errors per endpoint and regime |
+| `reliability_manifest.json` | build settings, the serve-time algorithm, validation numbers, caveats |
+
+## Main entrypoint
+
+There are two, one per phase:
+
+| Phase | Entrypoint | Runs | Needs |
+|---|---|---|---|
+| **Build** (offline, when the model or data changes) | `scripts/export_reliability_index.py --config ...` | once | fold CLS files, OOF predictions, final-model CLS file (paths in the config) |
+| **Serve** (anywhere that answers queries) | `ReliabilityService.load(data_dir).assess(...)` | per query | the `data/` artifacts, `numpy`, `pandas`, `pyarrow` |
+
+**Deploying it.** Copy `src/trident_2_reliability/` and the three artifact files (`reliability_lookup.json`,
+`reliability_index_keys.parquet` and one of `reliability_index_L6_fp16.npy` / `..._int8.npz`) to the host; `pip install` the
+folder or put `src` on `PYTHONPATH`. No GPU or torch is needed and the package never calls the model.
+`ReliabilityService.load` reads the index into memory once (about 217k x 768 float32 after loading; the int8 file is smaller on disk), so create the
+service once at start-up and reuse it. `load` also builds the per-endpoint search pools (`warm=True`, the default): about 8 s and
+0.8 GB extra memory per regime, so about 2.3 GB in total with the index (0.7 GB), which is what makes queries fast (without it every query would copy a ~0.5 GB
+matrix). Use `load(warm=False)` to skip that; the pools are then built lazily on first use. After warm-up `assess` only reads the service, so one
+instance can serve concurrent requests.
+
+**What the caller must supply** (the package does not compute these):
+1. `cls_vector`: the layer-6 CLS embedding of the query from the **same final Trident-2 model that the index was built from**,
+   produced the way the index embeddings were (eval mode, no augmentation, the same precision).
+2. `smiles`: the canonical SMILES (`canonical_smiles(...)`, needs rdkit; stereochemistry removed). The index only knows the
+   canonical form, so a non-canonical string is treated as a new chemical.
+3. `effect` (e.g. `"MOR"`) and `taxid` (NCBI species id, string or int-like).
+
+What comes back is a plain dict (`payload`): one entry per endpoint with High / Moderate / Low / No estimate. Use it as is, or
+pass it to `render_card_html` for an HTML block. Serialising it (e.g. `json.dumps`) is up to the host application; the
+payload can contain NaN in sparse decile statistics, which strict JSON encoders reject, so convert those if your API requires it.
+
+## Serving (website)
+
+```python
+import json
+
+from trident_2_reliability import ReliabilityService, render_card_html
+from trident_2_reliability.data_io import canonical_smiles
+
+svc = ReliabilityService.load()                  # once at start-up (cached release artifacts; or load("data") for a local folder)
+# per request: canonicalise SMILES (rdkit, isomericSmiles=False), embed with the FINAL model, take the layer-6 CLS
+payload = svc.assess(
+   cls_vector, 
+   smiles=canonical_smiles(raw_smiles),
+   effect="MOR",
+   taxid="7955",
+   endpoints=["EC50", "NOEC"],
+   title="Chemical X",
+   subtitle="Danio rerio, mortality"
+)
+html = render_card_html(payload)                         # payload is a plain dict; serialising it is the host's job
+
+import streamlit as st
+st.markdown(html, unsafe_allow_html=True)                # or st.html(html)
+```
+The HTML is inline-styled only (no `<style>`, classes, newlines or indentation), so Streamlit's markdown does not
+break it. `render_card_html` and `build_card_payload` need no numpy and can be used alone. A query takes about 10 ms on CPU with all four endpoints once the service is warm (measured on the real index, 8 BLAS threads, shared machine;
+one cosine search per endpoint against the cached pools).
+
+### Many predictions at once
+
+```python
+payloads = svc.assess_batch(
+    cls_matrix,                          # (n, 768): one layer-6 CLS vector per prediction
+    smiles=list_of_canonical_smiles,     # one value per query, or a single value for all
+    effect=list_of_effects,              # same for taxid, species_group, regime, title, subtitle, exclude
+    taxid=list_of_taxids,
+)                                        # -> list of n payloads, the same dicts `assess` returns
+```
+
+`assess_batch` gives the same answers as a loop of `assess` calls (equal to float32 rounding) and handles queries of both regimes in one call.
+Measured on the real index: about 11 ms per prediction (1000 predictions in 11 s, so 10,000 in about 2 minutes), against about 8 s per
+prediction before the pools were cached. Queries are searched in blocks of `block=16` against the cached pools; the default was the fastest
+tried, and much larger blocks (256) were about 4x slower per query because the similarity matrices no longer fit in CPU cache.
+For several processes, give each one its own service (each holds its own copy of the pools) or use threads; set `OMP_NUM_THREADS` to the
+cores you want the matrix products to use.
+
+Card payload: `schema="reliability_card/1"`, `title`, `subtitle`, `definitions`, and one entry per endpoint with
+`reliability` (High/Moderate/Low/No estimate), `statement`, `score`, `decile`, `deciles` (the full table),
+`reported` (median experimental value of this exact group from the training data, with unit and number of
+measurements; sources whose values must not be shown are left out), `exact_match` (`error_log10`, `n_measurements`: the held-out error of this exact group when it is in the training data, else null) and, for "No estimate", `reason` (`no_comparable_neighbours` | `no_table`).
+
+### Algorithm (also in the manifest)
+
+1. Regime: `interpolation` if the canonical SMILES is in the index, else `unseen_chemical`.
+2. Cosine search over index rows that have an OOF error for the endpoint; **score = mean OOF error of the 50
+   nearest, weighted by 1/max(1−cos, 0.003)²** (higher = less reliable). If the query's own group is in the index it is one
+   of the neighbours; the floor caps its weight so that it counts a lot but does not replace the average.
+3. Score → decile (equal-count, per regime × endpoint) → reliability: **High** if ≥ 80 % of that decile's validation
+   predictions were within 5×, **Low** if < 50 %, else **Moderate**; first-crossing guard keeps it monotone.
+4. The card shows the decile's own shares (within 5× / 5–50× / beyond 50×), median, IQR and mean.
+   Statements are descriptive ("similar earlier predictions were …"), not calibrated probabilities.
+
+Controls: `ScoreConfig(kind, k, setting, distance_floor=0.003)`, `RuleConfig(low_fold_change_error_threshold=5, high_fold_change_error_threshold=50, high_min_share=.8, low_max_share=.5, errors, min_fit)`.
+
+### The query's own group
+
+If the queried (SMILES, effect, species) group is in the index, it is found as the top neighbour (cosine 1) and takes part in
+the score with its weight capped by `distance_floor`. In validation a query's own group was never in the pool, so this case is
+not validated directly; validation of queries whose nearest neighbour is very close (cosine ≥ 0.995) shows the tables hold
+(slightly conservative), and a floor of 0.003 did not reduce how well the score ranks errors. The card also shows the group's
+own held-out error (`exact_match`). That error comes from a fold model that never saw the measurement, so it is probably
+pessimistic for the served model, which was trained on it.
 
 ## Releasing a new version
 
@@ -137,129 +271,6 @@ export_config.example.json            generic template
 tests/                                 python -m unittest discover -s tests   (stdlib only)
 data/                                  generated artifacts (see below)
 ```
-
-## Quick start
-
-```bash
-export PYTHONPATH=src
-python -m trident_2_reliability.synthetic --out /tmp/rk_demo                    # synthetic data + config
-python scripts/export_reliability_index.py --config /tmp/rk_demo/export_config.json
-python -m unittest discover -s tests
-
-# real data (CPU is fine; the validation scoring of 2 sweeps x 10 folds is the slow part)
-python scripts/export_reliability_index.py --config export_config.trident2.json
-python scripts/export_reliability_index.py --config export_config.trident2.json --only lookup    # tables only
-python scripts/export_reliability_index.py --config export_config.trident2.json --only index     # index only
-```
-Options: `--debug` (fold 1 only), `--scores-cache DIR` (per-fold scores are cached, keyed by score config + input file stats,
-so changing only the *rule* — tiers or shares — reruns in seconds), `--no-int8`, `--out`.
-
-### Outputs (`data/`)
-| File | Content |
-|---|---|
-| `reliability_lookup.json` | decile tables per regime × endpoint (n, mean, median, p25, p75, shares within/mid/beyond, reliability). **Serving needs this.** |
-| `reliability_heldout.csv` | leave-one-fold-out check: does each reliability level hold on unseen folds? |
-| `reliability_index_keys.parquet`, `reliability_index_L6_fp16.npy` (`..._int8.npz`) | search index of the final model: one L2-normalised layer-6 CLS per (canonical SMILES, effect, species) + OOF errors per endpoint and regime |
-| `reliability_manifest.json` | build settings, the serve-time algorithm, validation numbers, caveats |
-
-## Main entrypoint
-
-There are two, one per phase:
-
-| Phase | Entrypoint | Runs | Needs |
-|---|---|---|---|
-| **Build** (offline, when the model or data changes) | `scripts/export_reliability_index.py --config ...` | once | fold CLS files, OOF predictions, final-model CLS file (paths in the config) |
-| **Serve** (anywhere that answers queries) | `ReliabilityService.load(data_dir).assess(...)` | per query | the `data/` artifacts, `numpy`, `pandas`, `pyarrow` |
-
-**Deploying it.** Copy `src/trident_2_reliability/` and the three artifact files (`reliability_lookup.json`,
-`reliability_index_keys.parquet` and one of `reliability_index_L6_fp16.npy` / `..._int8.npz`) to the host; `pip install` the
-folder or put `src` on `PYTHONPATH`. No GPU or torch is needed and the package never calls the model.
-`ReliabilityService.load` reads the index into memory once (about 217k x 768 float32 after loading; the int8 file is smaller on disk), so create the
-service once at start-up and reuse it. `load` also builds the per-endpoint search pools (`warm=True`, the default): about 8 s and
-0.8 GB extra memory per regime, so about 2.3 GB in total with the index (0.7 GB), which is what makes queries fast (without it every query would copy a ~0.5 GB
-matrix). Use `load(warm=False)` to skip that; the pools are then built lazily on first use. After warm-up `assess` only reads the service, so one
-instance can serve concurrent requests.
-
-**What the caller must supply** (the package does not compute these):
-1. `cls_vector`: the layer-6 CLS embedding of the query from the **same final Trident-2 model that the index was built from**,
-   produced the way the index embeddings were (eval mode, no augmentation, the same precision).
-2. `smiles`: the canonical SMILES (`canonical_smiles(...)`, needs rdkit; stereochemistry removed). The index only knows the
-   canonical form, so a non-canonical string is treated as a new chemical.
-3. `effect` (e.g. `"MOR"`) and `taxid` (NCBI species id, string or int-like).
-
-What comes back is a plain dict (`payload`): one entry per endpoint with High / Moderate / Low / No estimate. Use it as is, or
-pass it to `render_card_html` for an HTML block. Serialising it (e.g. `json.dumps`) is up to the host application; the
-payload can contain NaN in sparse decile statistics, which strict JSON encoders reject, so convert those if your API requires it.
-
-## Serving (website)
-
-```python
-import json
-
-from trident_2_reliability import ReliabilityService, render_card_html
-from trident_2_reliability.data_io import canonical_smiles
-
-svc = ReliabilityService.load()                  # once at start-up (cached release artifacts; or load("data") for a local folder)
-# per request: canonicalise SMILES (rdkit, isomericSmiles=False), embed with the FINAL model, take the layer-6 CLS
-payload = svc.assess(
-   cls_vector, 
-   smiles=canonical_smiles(raw_smiles),
-   effect="MOR",
-   taxid="7955",
-   endpoints=["EC50", "NOEC"],
-   title="Chemical X",
-   subtitle="Danio rerio, mortality"
-)
-html = render_card_html(payload)                         # payload is a plain dict; serialising it is the host's job
-
-import streamlit as st
-st.markdown(html, unsafe_allow_html=True)                # or st.html(html)
-```
-The HTML is inline-styled only (no `<style>`, classes, newlines or indentation), so Streamlit's markdown does not
-break it. `render_card_html` and `build_card_payload` need no numpy and can be used alone. A query takes about 10 ms on CPU with all four endpoints once the service is warm (measured on the real index, 8 BLAS threads, shared machine;
-one cosine search per endpoint against the cached pools).
-
-### Many predictions at once
-
-```python
-payloads = svc.assess_batch(
-    cls_matrix,                          # (n, 768): one layer-6 CLS vector per prediction
-    smiles=list_of_canonical_smiles,     # one value per query, or a single value for all
-    effect=list_of_effects,              # same for taxid, species_group, regime, title, subtitle, exclude
-    taxid=list_of_taxids,
-)                                        # -> list of n payloads, the same dicts `assess` returns
-```
-`assess_batch` gives the same answers as a loop of `assess` calls (equal to float32 rounding) and handles queries of both regimes in one call.
-Measured on the real index: about 11 ms per prediction (1000 predictions in 11 s, so 10,000 in about 2 minutes), against about 8 s per
-prediction before the pools were cached. Queries are searched in blocks of `block=16` against the cached pools; the default was the fastest
-tried, and much larger blocks (256) were about 4x slower per query because the similarity matrices no longer fit in CPU cache.
-For several processes, give each one its own service (each holds its own copy of the pools) or use threads; set `OMP_NUM_THREADS` to the
-cores you want the matrix products to use.
-
-Card payload: `schema="reliability_card/1"`, `title`, `subtitle`, `definitions`, and one entry per endpoint with
-`reliability` (High/Moderate/Low/No estimate), `statement`, `score`, `decile`, `deciles` (the full table),
-`reported` (median experimental value of this exact group from the training data, with unit and number of
-measurements; sources whose values must not be shown are left out), `exact_match` (`error_log10`, `n_measurements`: the held-out error of this exact group when it is in the training data, else null) and, for "No estimate", `reason` (`no_comparable_neighbours` | `no_table`).
-
-### Algorithm (also in the manifest)
-1. Regime: `interpolation` if the canonical SMILES is in the index, else `unseen_chemical`.
-2. Cosine search over index rows that have an OOF error for the endpoint; **score = mean OOF error of the 50
-   nearest, weighted by 1/max(1−cos, 0.003)²** (higher = less reliable). If the query's own group is in the index it is one
-   of the neighbours; the floor caps its weight so that it counts a lot but does not replace the average.
-3. Score → decile (equal-count, per regime × endpoint) → reliability: **High** if ≥ 80 % of that decile's validation
-   predictions were within 5×, **Low** if < 50 %, else **Moderate**; first-crossing guard keeps it monotone.
-4. The card shows the decile's own shares (within 5× / 5–50× / beyond 50×), median, IQR and mean.
-   Statements are descriptive ("similar earlier predictions were …"), not calibrated probabilities.
-
-Controls: `ScoreConfig(kind, k, setting, distance_floor=0.003)`, `RuleConfig(low_fold_change_error_threshold=5, high_fold_change_error_threshold=50, high_min_share=.8, low_max_share=.5, errors, min_fit)`.
-
-### The query's own group
-If the queried (SMILES, effect, species) group is in the index, it is found as the top neighbour (cosine 1) and takes part in
-the score with its weight capped by `distance_floor`. In validation a query's own group was never in the pool, so this case is
-not validated directly; validation of queries whose nearest neighbour is very close (cosine ≥ 0.995) shows the tables hold
-(slightly conservative), and a floor of 0.003 did not reduce how well the score ranks errors. The card also shows the group's
-own held-out error (`exact_match`). That error comes from a fold model that never saw the measurement, so it is probably
-pessimistic for the served model, which was trained on it.
 
 ## Data contracts
 **OOF table** (`columns.oof` remaps names): `SMILES, effect, NCBI_rank_species, endpoint, absolute_error (log10),
