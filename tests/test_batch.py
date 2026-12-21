@@ -78,7 +78,7 @@ class Batch(unittest.TestCase):
                     continue
                 ref = np.array([reference_score(ix, q, ep, reg, cfg) for q in self.Q])
                 for block in (1, 7, 64):
-                    s, n = ix.score_batch(self.Q, ep, [reg] * len(self.Q), cfg, block=block)
+                    s, n, _, _ = ix.score_batch(self.Q, ep, [reg] * len(self.Q), cfg, block=block)
                     np.testing.assert_allclose(s, ref, rtol=1e-4, equal_nan=True)
                     self.assertTrue((n <= cfg.k).all())
 
@@ -86,8 +86,8 @@ class Batch(unittest.TestCase):
         ix, cfg = self.svc.index, self.svc.tables.score
         ep, reg = ENDPOINTS[0], ix.regimes[0]
         q = ix.emb[self.rows]                                           # queries are exact index members
-        s_in, _ = ix.score_batch(q, ep, [reg] * len(q), cfg)
-        s_ex, _ = ix.score_batch(q, ep, [reg] * len(q), cfg, exclude=list(self.rows))
+        s_in, *_ = ix.score_batch(q, ep, [reg] * len(q), cfg)
+        s_ex, *_ = ix.score_batch(q, ep, [reg] * len(q), cfg, exclude=list(self.rows))
         ref = np.array([reference_score(ix, q[i], ep, reg, cfg, exclude=int(self.rows[i])) for i in range(len(q))])
         np.testing.assert_allclose(s_ex, ref, rtol=1e-4, equal_nan=True)
         self.assertFalse(np.allclose(s_in, s_ex, equal_nan=True))
@@ -100,7 +100,7 @@ class Batch(unittest.TestCase):
         for setting in (s for s in SETTINGS if s != "all"):
             cfg = replace(self.svc.tables.score, setting=setting)
             ref = np.array([reference_score(ix, q, ep, reg, cfg, effect=e, group=g) for q, e, g in zip(self.Q, effects, groups)])
-            s, _ = ix.score_batch(self.Q, ep, [reg] * len(self.Q), cfg, effects=effects, groups=groups)
+            s, *_ = ix.score_batch(self.Q, ep, [reg] * len(self.Q), cfg, effects=effects, groups=groups)
             np.testing.assert_allclose(s, ref, rtol=1e-4, equal_nan=True, err_msg=setting)
 
     def test_assess_batch_equals_per_query_assess(self):

@@ -19,6 +19,7 @@ from .card import build_card_payload, endpoint_entry
 from .config import ENDPOINTS
 from .data_io import _WRAPPERS, l2_normalise
 from .index import ReliabilityIndex
+from .neighbours import mean_first_k
 from .reliability import ReliabilityTables
 
 LOOKUP_FILE = "reliability_lookup.json"
@@ -97,24 +98,27 @@ class ReliabilityService:
         for ep in endpoints:
             ok = np.array([self.tables.has(r, ep) and f"err_{r}_{ep}" in self.index.keys for r in regime])
             sc = np.full(n, np.nan)
+            nb_idx, nb_sim = np.full((n, cfg.k), -1, np.int64), np.full((n, cfg.k), np.nan, np.float32)
             if ok.any():
                 sel = np.flatnonzero(ok)
-                sc[sel], _ = self.index.score_batch(Q[sel], ep, [regime[i] for i in sel], cfg, effects=[effect[i] for i in sel],
+                sc[sel], _, nb_idx[sel], nb_sim[sel] = self.index.score_batch(Q[sel], ep, [regime[i] for i in sel], cfg, effects=[effect[i] for i in sel],
                                                     groups=[group[i] for i in sel], exclude=[exclude[i] for i in sel], block=block)
-            scored[ep] = (ok, sc)
+            scored[ep] = (ok, sc, nb_idx, nb_sim)
 
         out = []
         for i in range(n):
             entries = []
             for ep in endpoints:
                 exact, reported, fit = self.index.exact_match(rows[i], ep, regime[i]), self.index.reported(rows[i], ep), self.index.training_fit(rows[i], ep)
-                ok, sc = scored[ep]
+                ok, sc, nb_idx, nb_sim = scored[ep]
                 if not ok[i]:
                     entries.append(endpoint_entry(ep, rule=rule.to_dict(), exact_match=exact, reported=reported, reason="no_table", training_fit=fit))
                     continue
                 s = sc[i]
                 entries.append(endpoint_entry(ep, rule=rule.to_dict(), score=s, lookup=None if np.isnan(s) else self.tables.lookup(regime[i], ep, s),
-                                              exact_match=exact, reported=reported, training_fit=fit))
+                                              exact_match=exact, reported=reported, training_fit=fit,
+                                              knn_cos_sim=mean_first_k(nb_sim[i:i + 1], cfg.k)[0], max_cos_sim=nb_sim[i, 0],
+                                              neighbors_sorted=self.index.neighbour_rows(nb_idx[i], nb_sim[i], ep, regime[i])))
             sub = subtitle[i] if subtitle[i] is not None else f"{effect[i]} · {_REGIME_NOTE[regime[i]]}"
             out.append(build_card_payload(title=title[i] or smiles[i][:60], subtitle=sub, regime=regime[i], endpoints=entries,
                                           rule=rule.to_dict(), score_cfg=cfg.to_dict()))

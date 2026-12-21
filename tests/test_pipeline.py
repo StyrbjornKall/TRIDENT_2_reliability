@@ -143,6 +143,19 @@ class Pipeline(unittest.TestCase):
         t = ix.neighbour_table(ix.emb[5], "EC50", "interpolation", self.svc.tables.score, effect=k.effect, top=5, exclude=5)
         self.assertEqual(len(t), 5); self.assertTrue((np.diff(t.cosine) <= 1e-6).all()); self.assertNotIn(5, t.index)
 
+    def test_payload_has_knn_cos_sim_and_sorted_neighbours(self):
+        ix, k = self.svc.index, self.svc.index.keys.iloc[5]
+        p = self.svc.assess(ix.emb[5], smiles=k.SMILES_Canonical_RDKit, effect=k.effect, taxid=k.NCBI_rank_species, exclude=5, endpoints=["EC50"])
+        e = p["endpoints"][0]
+        nb = e["neighbors_sorted"]
+        self.assertEqual(len(nb), self.svc.tables.score.k)
+        self.assertEqual(set(nb[0]), {"smiles", "species", "species_group", "effect", "cos_sim", "oof_error", "training_error"})
+        sims = [r["cos_sim"] for r in nb]
+        self.assertEqual(sims, sorted(sims, reverse=True))
+        self.assertAlmostEqual(e["knn_cos_sim"], float(np.mean(sims)), places=5)
+        self.assertEqual(e["max_cos_sim"], sims[0])
+        json.dumps(p)
+
     def test_int8_copy_gives_the_same_neighbours_roughly(self):
         a = self.svc.index
         b = type(a).load(self.out, prefer="int8")

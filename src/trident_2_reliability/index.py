@@ -159,8 +159,9 @@ class ReliabilityIndex:
                     self.pool(r, ep)
 
     def score_batch(self, query_emb, endpoint: str, regimes, cfg: ScoreConfig, *, effects=None, groups=None, exclude=None,
-                    block: int = 16) -> tuple[np.ndarray, np.ndarray]:
-        """Difficulty scores of many queries for one endpoint -> (scores (n,), n_neighbours (n,)).
+                    block: int = 16) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Difficulty scores of many queries for one endpoint -> (scores (n,), n_neighbours (n,), idx (n, k), sim (n, k)).
+        ``idx`` / ``sim``: the index row and cosine similarity of each query's k nearest neighbours, closest first, padded with -1 / NaN.
 
         query_emb (n, d) L2-normalised; regimes: one regime per query; effects / groups: per-query labels (only used when ``cfg`` matches on them);
         exclude: optional per-query index row to leave out (-1 = none). Queries are searched in blocks of ``block`` against the cached pool:
@@ -177,6 +178,7 @@ class ReliabilityIndex:
             raise ValueError("matching on the effect needs an effect for every query")
         excl = None if exclude is None else np.array([-1 if x is None else x for x in exclude], np.int64)
         scores, n_nb = np.full(n, np.nan), np.zeros(n, np.int64)
+        nb_idx, nb_sim = np.full((n, cfg.k), -1, np.int64), np.full((n, cfg.k), np.nan, np.float32)
         sigs: dict = {}
         for i in range(n):
             sigs.setdefault((regimes[i], eff[i], grp[i]), []).append(i)
@@ -197,12 +199,26 @@ class ReliabilityIndex:
                 idx, sim = topk_cosine(Q[b], P, rows, cfg.k, exclude=None if excl is None else excl[b])
                 scores[b] = neighbour_score(idx, sim, err, kind=cfg.kind, k=cfg.k, distance_floor=cfg.distance_floor)
                 n_nb[b] = (idx >= 0).sum(1)
-        return scores, n_nb
+                nb_idx[b], nb_sim[b] = idx, sim
+        return scores, n_nb, nb_idx, nb_sim
+
+    def neighbour_rows(self, idx, sim, endpoint: str, regime: str) -> list[dict]:
+        """The neighbours of one query as dicts, in the order given (closest first): smiles, species (taxid), species_group, effect, cos_sim,
+        oof_error (``err_<regime>_<endpoint>``) and training_error (``train_err_<endpoint>``, the final model's own error on the group; None if absent).
+        ``idx`` / ``sim``: one row of the arrays from ``score_batch``; padding (idx < 0) is dropped."""
+        m = np.asarray(idx) >= 0
+        idx, sim = np.asarray(idx)[m], np.asarray(sim)[m]
+        k, err = self.keys, self.error_column(regime, endpoint)
+        tcol = f"train_err_{endpoint}"
+        terr = k[tcol].to_numpy(np.float32) if tcol in k else np.full(len(k), np.nan, np.float32)
+        fin = lambda v: float(v) if np.isfinite(v) else None
+        return [dict(smiles=k[SMILES_COL].iat[i], species=str(k[TAXID_COL].iat[i]), species_group=None if self._group is None else self._group[i],
+                     effect=self._effect[i], cos_sim=float(c), oof_error=fin(err[i]), training_error=fin(terr[i])) for i, c in zip(idx, sim)]
 
     def score(self, query_emb, endpoint: str, regime: str, cfg: ScoreConfig, *, effect=None, group=None, exclude: int | None = None) -> dict:
         """Difficulty score of one query for one endpoint. ``score`` is NaN when no neighbour has a measurement of the endpoint;
         ``n_neighbours`` is how many neighbours the score used (at most ``cfg.k``)."""
-        s, n = self.score_batch(np.asarray(query_emb, np.float32)[None], endpoint, [regime], cfg, effects=None if effect is None else [effect],
+        s, n, _, _ = self.score_batch(np.asarray(query_emb, np.float32)[None], endpoint, [regime], cfg, effects=None if effect is None else [effect],
                                 groups=None if group is None else [group], exclude=None if exclude is None else [exclude])
         return dict(score=float(s[0]), n_neighbours=int(n[0]))
 

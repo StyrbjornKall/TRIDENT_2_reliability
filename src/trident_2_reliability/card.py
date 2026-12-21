@@ -67,7 +67,8 @@ def _experimental(entry: dict, rule: dict, exact_match: dict | None, training_fi
 
 
 def endpoint_entry(endpoint: str, *, rule: dict, score: float | None = None, lookup: dict | None = None, exact_match: dict | None = None,
-                   reported: dict | None = None, reason: str | None = None, training_fit: dict | None = None) -> dict:
+                   reported: dict | None = None, reason: str | None = None, training_fit: dict | None = None,
+                   knn_cos_sim: float | None = None, max_cos_sim: float | None = None, neighbors_sorted: list[dict] | None = None) -> dict:
     """The card entry of one endpoint.
 
     lookup: the result of ``ReliabilityTables.lookup`` (``decile``, ``reliability``, ``deciles``) or None. If None the entry is
@@ -76,8 +77,14 @@ def endpoint_entry(endpoint: str, *, rule: dict, score: float | None = None, loo
     exact_match: optional dict(error_log10, n_measurements): the held-out error of this exact group (SMILES x effect x species), if it is in the training data.
     training_fit: optional dict(error_log10, n_measurements) from ``ReliabilityIndex.training_fit``: the final model's own error on this exact group. Its presence
     means experimental data exist for the group: ``experimental_data`` is True and ``check_source`` is set as described in ``_experimental``.
+    knn_cos_sim / max_cos_sim: mean / highest cosine similarity of the (at most k) neighbours the score used. neighbors_sorted: those neighbours, most similar first, as dicts
+    (smiles, species, species_group, effect, cos_sim, oof_error, training_error) from ``ReliabilityIndex.neighbour_rows``. Both are None / [] for 'No estimate'.
     """
-    return _experimental(_entry(endpoint, rule, score, lookup, exact_match, reported, reason), rule, exact_match, training_fit)
+    entry = _experimental(_entry(endpoint, rule, score, lookup, exact_match, reported, reason), rule, exact_match, training_fit)
+    entry["knn_cos_sim"] = None if knn_cos_sim is None or math.isnan(knn_cos_sim) else float(knn_cos_sim)
+    entry["max_cos_sim"] = None if max_cos_sim is None or math.isnan(max_cos_sim) else float(max_cos_sim)
+    entry["neighbors_sorted"] = neighbors_sorted or []
+    return entry
 
 
 def _entry(endpoint, rule, score, lookup, exact_match, reported, reason) -> dict:
